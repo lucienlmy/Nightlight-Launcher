@@ -1,52 +1,76 @@
+'use strict';
+
 const SteamUser = require('steam-user');
-const client = new SteamUser();
 
 async function checkAccount(username, password) {
   return new Promise((resolve) => {
+    const client = new SteamUser({ webCompatibilityMode: true });
     let resolved = false;
-    const timeout = setTimeout(() => {
-      if (!resolved) {
-        resolved = true;
-        try { client.logOff(); } catch (e) {}
-        resolve({ status: 'timeout' });
-      }
-    }, 15000);
 
-    client.on('loggedOn', () => {
+    const finish = (result) => {
       if (resolved) return;
       resolved = true;
       clearTimeout(timeout);
+      client.removeAllListeners();
       try { client.logOff(); } catch (e) {}
-      resolve({ status: 'works' });
-    });
+      resolve(result);
+    };
 
-    client.on('steamGuard', (domain, callback) => {
-      if (resolved) return;
-      resolved = true;
-      clearTimeout(timeout);
-      try { client.logOff(); } catch (e) {}
-      resolve({ status: '2fa' });
+    const timeout = setTimeout(() => finish({ status: 'timeout' }), 15000);
+
+    client.on('loggedOn', () => finish({ status: 'works' }));
+    client.on('steamGuard', () => finish({ status: '2fa' }));
+    client.on('disconnected', (_eresult, msg) => {
+      finish({ status: 'error', message: msg || 'Disconnected' });
     });
 
     client.on('error', (err) => {
-      if (resolved) return;
-      resolved = true;
-      clearTimeout(timeout);
-      try { client.logOff(); } catch (e) {}
       const msg = String(err.message || '');
-      if (msg.includes('AlreadyLoggedInElsewhere')) {
-        resolve({ status: 'already_logged_in' });
-      } else if (msg.includes('RateLimit')) {
-        resolve({ status: 'rate_limited' });
-      } else {
-        resolve({ status: 'invalid', message: msg });
+      const msgLower = msg.toLowerCase();
+      const eresult = err.eresult;
+
+      const twoFactorResults = [
+        SteamUser.EResult.AccountLoginDeniedNeedTwoFactor,
+        SteamUser.EResult.AccountLogonDenied,
+        SteamUser.EResult.AccountLoginDeniedThrottle,
+      ].filter((x) => x !== undefined);
+
+      if (
+        twoFactorResults.includes(eresult) ||
+        msgLower.includes('twofactor') ||
+        msgLower.includes('two factor') ||
+        msgLower.includes('two-factor') ||
+        msgLower.includes('steamguard') ||
+        msgLower.includes('steam guard') ||
+        msgLower.includes('2fa') ||
+        msgLower.includes('auth code') ||
+        msgLower.includes('confirmation')
+      ) {
+        return finish({ status: '2fa' });
       }
+
+      if (
+        eresult === SteamUser.EResult.AlreadyLoggedInElsewhere ||
+        msgLower.includes('alreadyloggedinelsewhere')
+      ) {
+        return finish({ status: 'already_logged_in' });
+      }
+
+      if (
+        eresult === SteamUser.EResult.RateLimitExceeded ||
+        msgLower.includes('ratelimit') ||
+        msgLower.includes('rate limit')
+      ) {
+        return finish({ status: 'rate_limited' });
+      }
+
+      finish({ status: 'invalid', message: msg });
     });
 
     client.logOn({
       accountName: username,
       password: password,
-      logonID: Math.floor(Math.random() * 999999)
+      logonID: Math.floor(Math.random() * 999999),
     });
   });
 }
